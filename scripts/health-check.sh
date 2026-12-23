@@ -27,6 +27,31 @@ is_number(){
 	[[ "$1" =~ ^[0-9]+$ ]]
 }
 
+get_cpu_stats(){
+    awk '/^cpu / {
+        idle = $5 + $6 
+        total = 0
+        for(i=2;i<=NF;i++) total += $i
+        print total,idle
+    }' /proc/stat
+}
+
+get_cpu_usage(){
+    read -r TOTAL1 IDLE1 < <(get_cpu_stats)
+    sleep 1
+    read -r TOTAL2 IDLE2 < <(get_cpu_stats)
+
+    TOTAL_DIFF=$((TOTAL2-TOTAL1))
+    IDLE_DIFF=$((IDLE2-IDLE1))
+    BUSY_DIFF=$((TOTAL_DIFF-IDLE_DIFF))
+    if [ "$TOTAL_DIFF" -gt 0 ]; then
+        CPU_USAGE=$((BUSY_DIFF * 100 / TOTAL_DIFF))
+    else
+        CPU_USAGE=0
+    fi
+    echo "$CPU_USAGE"
+}
+
 REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3")
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
@@ -49,6 +74,9 @@ HOSTNAME=$(hostname)
 KERNEL=$(uname -r)
 UPTIME=$(uptime -p)
 
+# cpu info
+CPU_PERCENT=$(get_cpu_usage)
+
 # memory info
 MEM_TOTAL=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
 MEM_AVAILABLE=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
@@ -60,6 +88,33 @@ DISK_TOTAL=$(df -h / | awk 'NR==2 {print $2}')
 DISK_USED=$(df -h / | awk 'NR==2 {print $3}')
 DISK_AVAILABLE=$(df -h / | awk 'NR==2 {print $4}')
 DISK_PERCENT=$(df / | awk 'NR==2 {gsub("%","",$5); print $5}')
+
+# individual component health statuses
+MEMORY_STATUS="HEALTHY"
+DISK_STATUS="HEALTHY"
+CPU_STATUS="HEALTHY"
+
+if [ "$CPU_PERCENT" -ge 80 ]; then
+    CPU_STATUS="WARNING"
+fi
+
+if [ "$MEM_PERCENT" -ge 80 ]; then
+	MEMORY_STATUS="WARNING"
+fi
+
+if [ "$DISK_PERCENT" -ge 95 ]; then
+	DISK_STATUS="CRITICAL"
+elif [ "$DISK_PERCENT" -ge 85 ]; then
+	DISK_STATUS="WARNING"
+fi
+
+if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ]; then
+    OVERALL_STATUS="CRITICAL"
+elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ]; then
+    OVERALL_STATUS="WARNING"
+else
+    OVERALL_STATUS="HEALTHY"
+fi
 
 # collect top memory consuming processes
 TOP_PROCESSES=$(ps -eo user,pid,pcpu,pmem,args --sort=-%mem | head -n 6)
@@ -79,17 +134,24 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     echo "uptime: $UPTIME"
 
     echo ""
-    echo "[2] MEMORY STATUS"
+    echo "[2] CPU STATUS"
+    echo "CPU usage: ${CPU_PERCENT}%"
+    echo "CPU status: $CPU_STATUS"
+
+    echo ""
+    echo "[3] MEMORY STATUS"
     free -h
     echo "memory usage: ${MEM_PERCENT}%"
+	echo "memory status: $MEMORY_STATUS"
 
     echo ""
-    echo "[3] DISK STATUS"
+    echo "[4] DISK STATUS"
     df -h /
     echo "disk usage: ${DISK_PERCENT}%"
+	echo "disk status: $DISK_STATUS"
 
     echo ""
-    echo "[4] TOP MEMORY CONSUMING PROCESSES"
+    echo "[5] TOP MEMORY CONSUMING PROCESSES"
     echo "$TOP_PROCESSES"
 
     echo ""
@@ -103,12 +165,16 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     MEM_TOTAL="$MEM_TOTAL" \
     MEM_AVAILABLE="$MEM_AVAILABLE" \
     MEM_PERCENT="$MEM_PERCENT" \
+    CPU_PERCENT="$CPU_PERCENT" \
+    CPU_STATUS="$CPU_STATUS" \
     DISK_TOTAL="$DISK_TOTAL" \
     DISK_USED="$DISK_USED" \
     DISK_AVAILABLE="$DISK_AVAILABLE" \
     DISK_PERCENT="$DISK_PERCENT" \
     OVERALL_STATUS="$OVERALL_STATUS" \
     TOP_PROCESSES="$TOP_PROCESSES" \
+	MEMORY_STATUS="$MEMORY_STATUS" \
+	DISK_STATUS="$DISK_STATUS" \
     python3 - <<'PY'
 import json
 import os
@@ -122,13 +188,19 @@ report = {
     "memory": {
         "total_kb": int(os.environ["MEM_TOTAL"]),
         "available_kb": int(os.environ["MEM_AVAILABLE"]),
-        "used_percent": int(os.environ["MEM_PERCENT"])
+        "used_percent": int(os.environ["MEM_PERCENT"]),
+		"status": os.environ["MEMORY_STATUS"]
+    },
+    "cpu": {
+        "usage_percent": int(os.environ["CPU_PERCENT"]),
+        "status": os.environ["CPU_STATUS"]
     },
     "disk": {
         "total": os.environ["DISK_TOTAL"],
         "used": os.environ["DISK_USED"],
         "available": os.environ["DISK_AVAILABLE"],
-        "used_percent": int(os.environ["DISK_PERCENT"])
+        "used_percent": int(os.environ["DISK_PERCENT"]),
+		"status": os.environ["DISK_STATUS"]
     },
     "processes": [
 		{
