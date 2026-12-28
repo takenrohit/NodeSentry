@@ -75,7 +75,24 @@ check_process(){
     fi
 }
 
-REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep")
+check_connectivity(){
+    if ping -c 3 -W 2 1.1.1.1 > /dev/null 2>&1; then
+        echo "CONNECTED"
+    else
+        echo "NOT CONNECTED"
+    fi
+}
+
+check_dns(){
+    local DOMAIN="$1"
+    if getent hosts "$DOMAIN" > /dev/null 2>&1; then
+        echo "RESOLVED"
+    else
+        echo "NOT RESOLVED"
+    fi
+}
+
+REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent")
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
 	if ! check_command "$cmd"; then
@@ -102,10 +119,23 @@ if [ -n "$PROCESS_TO_CHECK" ]; then
     fi
 fi
 
+#network diagnostics
+DNS_DOMAIN="${DNS_DOMAIN:-example.com}"
+CONNECTIVITY_STATUS=$(check_connectivity)
+DNS_STATUS=$(check_dns "$DNS_DOMAIN")
+
+NETWORK_HEALTH_STATUS="HEALTHY"
+
+if [ "$CONNECTIVITY_STATUS" = "NOT CONNECTED" ] || [ "$DNS_STATUS" = "NOT RESOLVED" ]; then
+    NETWORK_HEALTH_STATUS="WARNING"
+    EXIT_CODE=1
+fi
+
 OVERALL_STATUS="HEALTHY"
 
 # system info
 HOSTNAME=$(hostname)
+
 KERNEL=$(uname -r)
 UPTIME=$(uptime -p)
 
@@ -145,7 +175,7 @@ fi
 
 if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ] || [ "$PROCESS_HEALTH_STATUS" = "CRITICAL" ]; then
     OVERALL_STATUS="CRITICAL"
-elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ]; then
+elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ] || [ "$NETWORK_HEALTH_STATUS" = "WARNING" ]; then
     OVERALL_STATUS="WARNING"
 else
     OVERALL_STATUS="HEALTHY"
@@ -201,6 +231,13 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     fi
 
     echo ""
+    echo "[7] NETWORK DIAGNOSTICS"
+    echo "Connectivity: $CONNECTIVITY_STATUS"
+    echo "DNS domain: $DNS_DOMAIN"
+    echo "DNS status: $DNS_STATUS"
+    echo "Network health: $NETWORK_HEALTH_STATUS"
+
+    echo ""
     echo "OVERALL SYSTEM STATUS: $OVERALL_STATUS"
 
 elif [ "$OUTPUT_FORMAT" = "json" ]; then
@@ -223,6 +260,10 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     PROCESS_STATUS="$PROCESS_STATUS" \
     PROCESS_HEALTH_STATUS="$PROCESS_HEALTH_STATUS" \
 	MEMORY_STATUS="$MEMORY_STATUS" \
+    CONNECTIVITY_STATUS="$CONNECTIVITY_STATUS" \
+    DNS_DOMAIN="$DNS_DOMAIN" \
+    DNS_STATUS="$DNS_STATUS" \
+    NETWORK_HEALTH_STATUS="$NETWORK_HEALTH_STATUS" \
 	DISK_STATUS="$DISK_STATUS" \
     python3 - <<'PY'
 import json
@@ -263,9 +304,17 @@ report = {
 		if(parts := line.split(None, 4)) and len(parts) == 5
 	],
     "process_check": {
-    "name": os.environ["PROCESS_TO_CHECK"] or None,
-    "status": os.environ["PROCESS_STATUS"],
-    "health": os.environ["PROCESS_HEALTH_STATUS"]
+        "name": os.environ["PROCESS_TO_CHECK"] or None,
+        "status": os.environ["PROCESS_STATUS"],
+        "health": os.environ["PROCESS_HEALTH_STATUS"]
+    },
+    "network": {
+        "connectivity": os.environ["CONNECTIVITY_STATUS"],
+        "dns": {
+            "domain": os.environ["DNS_DOMAIN"],
+            "status": os.environ["DNS_STATUS"]
+        },
+        "health": os.environ["NETWORK_HEALTH_STATUS"]
     },
     "status": os.environ["OVERALL_STATUS"]
 }
