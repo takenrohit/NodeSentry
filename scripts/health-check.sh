@@ -28,71 +28,11 @@ done
 
 EXIT_CODE=0
 
-check_command(){
-	command -v "$1" > /dev/null 2>&1
-}
+#load diagnostics functions
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/diagnostics.sh"
 
-is_number(){
-	[[ "$1" =~ ^[0-9]+$ ]]
-}
-
-get_cpu_stats(){
-    awk '/^cpu / {
-        idle = $5 + $6 
-        total = 0
-        for(i=2;i<=NF;i++) total += $i
-        print total,idle
-    }' /proc/stat
-}
-
-get_cpu_usage(){
-    read -r TOTAL1 IDLE1 < <(get_cpu_stats)
-    sleep 1
-    read -r TOTAL2 IDLE2 < <(get_cpu_stats)
-
-    TOTAL_DIFF=$((TOTAL2-TOTAL1))
-    IDLE_DIFF=$((IDLE2-IDLE1))
-    BUSY_DIFF=$((TOTAL_DIFF-IDLE_DIFF))
-    if [ "$TOTAL_DIFF" -gt 0 ]; then
-        CPU_USAGE=$((BUSY_DIFF * 100 / TOTAL_DIFF))
-    else
-        CPU_USAGE=0
-    fi
-    echo "$CPU_USAGE"
-}
-
-check_process(){
-    local PROCESS_NAME="$1"
-    if [ -z "$PROCESS_NAME" ]; then
-        echo "ERROR: process name required" >&2
-        return 2
-    fi
-    
-    if pgrep -x "$PROCESS_NAME" > /dev/null 2>&1; then
-        echo "RUNNING"
-    else
-        echo "NOT RUNNING"
-    fi
-}
-
-check_connectivity(){
-    if ping -c 3 -W 2 1.1.1.1 > /dev/null 2>&1; then
-        echo "CONNECTED"
-    else
-        echo "NOT CONNECTED"
-    fi
-}
-
-check_dns(){
-    local DOMAIN="$1"
-    if getent hosts "$DOMAIN" > /dev/null 2>&1; then
-        echo "RESOLVED"
-    else
-        echo "NOT RESOLVED"
-    fi
-}
-
-REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent")
+REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent" "curl")
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
 	if ! check_command "$cmd"; then
@@ -121,12 +61,14 @@ fi
 
 #network diagnostics
 DNS_DOMAIN="${DNS_DOMAIN:-example.com}"
+HTTP_URL="${HTTP_URL:-https://www.example.com}"
 CONNECTIVITY_STATUS=$(check_connectivity)
 DNS_STATUS=$(check_dns "$DNS_DOMAIN")
+HTTP_STATUS=$(check_http "$HTTP_URL")
 
 NETWORK_HEALTH_STATUS="HEALTHY"
 
-if [ "$CONNECTIVITY_STATUS" = "NOT CONNECTED" ] || [ "$DNS_STATUS" = "NOT RESOLVED" ]; then
+if [ "$CONNECTIVITY_STATUS" = "NOT CONNECTED" ] || [ "$DNS_STATUS" = "NOT RESOLVED" ] || [ "$HTTP_STATUS" = "UNAVAILABLE" ]; then
     NETWORK_HEALTH_STATUS="WARNING"
     EXIT_CODE=1
 fi
@@ -235,6 +177,8 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     echo "Connectivity: $CONNECTIVITY_STATUS"
     echo "DNS domain: $DNS_DOMAIN"
     echo "DNS status: $DNS_STATUS"
+    echo "HTTP URL: $HTTP_URL"
+    echo "HTTP status: $HTTP_STATUS"
     echo "Network health: $NETWORK_HEALTH_STATUS"
 
     echo ""
@@ -263,6 +207,8 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     CONNECTIVITY_STATUS="$CONNECTIVITY_STATUS" \
     DNS_DOMAIN="$DNS_DOMAIN" \
     DNS_STATUS="$DNS_STATUS" \
+    HTTP_URL="$HTTP_URL" \
+    HTTP_STATUS="$HTTP_STATUS" \
     NETWORK_HEALTH_STATUS="$NETWORK_HEALTH_STATUS" \
 	DISK_STATUS="$DISK_STATUS" \
     python3 - <<'PY'
@@ -314,7 +260,11 @@ report = {
             "domain": os.environ["DNS_DOMAIN"],
             "status": os.environ["DNS_STATUS"]
         },
-        "health": os.environ["NETWORK_HEALTH_STATUS"]
+        "health": os.environ["NETWORK_HEALTH_STATUS"],
+        "http": {
+            "url": os.environ["HTTP_URL"],
+            "status": os.environ["HTTP_STATUS"]
+        },
     },
     "status": os.environ["OVERALL_STATUS"]
 }
