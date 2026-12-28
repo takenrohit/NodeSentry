@@ -1,21 +1,30 @@
 #!/bin/bash
 
-OUTPUT_FORMAT="text";
+OUTPUT_FORMAT="text"
+PROCESS_TO_CHECK=""
 
-if [ "$#" -gt 1 ]; then
-	echo "usage: $0 [--json]" >&2
-	exit 2
-fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --json)
+            OUTPUT_FORMAT="json"
+            shift
+            ;;
+        --check-process)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --check-process requires a process name" >&2
+                exit 2
+            fi
+            PROCESS_TO_CHECK="$2"
+            shift 2
+            ;;
+        *)
+            echo "unknown option: $1" >&2
+            echo "usage: $0 [--json] [--check-process PROCESS]" >&2
+            exit 2
+            ;;
+    esac
+done
 
-if [ "$#" -eq 1 ]; then
-	if [ "$1" = "--json" ]; then
-		OUTPUT_FORMAT="json"
-	else
-		echo "unknown option: $1" >&2
-		echo "usage: $0 [--json]" >&2
-		exit 2
-	fi
-fi
 
 EXIT_CODE=0
 
@@ -52,7 +61,21 @@ get_cpu_usage(){
     echo "$CPU_USAGE"
 }
 
-REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3")
+check_process(){
+    local PROCESS_NAME="$1"
+    if [ -z "$PROCESS_NAME" ]; then
+        echo "ERROR: process name required" >&2
+        return 2
+    fi
+    
+    if pgrep -x "$PROCESS_NAME" > /dev/null 2>&1; then
+        echo "RUNNING"
+    else
+        echo "NOT RUNNING"
+    fi
+}
+
+REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep")
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
 	if ! check_command "$cmd"; then
@@ -65,6 +88,18 @@ if [ "$EXIT_CODE" -ne 0 ];then
 	echo ""
 	echo "ERROR: missing dependencies"
 	exit "$EXIT_CODE"
+fi
+
+PROCESS_STATUS="NOT CHECKED"
+PROCESS_HEALTH_STATUS="HEALTHY"
+
+if [ -n "$PROCESS_TO_CHECK" ]; then
+    PROCESS_STATUS=$(check_process "$PROCESS_TO_CHECK")
+
+    if [ "$PROCESS_STATUS" = "NOT RUNNING" ]; then
+        PROCESS_HEALTH_STATUS="CRITICAL"
+        EXIT_CODE=1
+    fi
 fi
 
 OVERALL_STATUS="HEALTHY"
@@ -108,7 +143,7 @@ elif [ "$DISK_PERCENT" -ge 85 ]; then
 	DISK_STATUS="WARNING"
 fi
 
-if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ]; then
+if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ] || [ "$PROCESS_HEALTH_STATUS" = "CRITICAL" ]; then
     OVERALL_STATUS="CRITICAL"
 elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ]; then
     OVERALL_STATUS="WARNING"
@@ -155,6 +190,17 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     echo "$TOP_PROCESSES"
 
     echo ""
+    echo "[6] PROCESS CHECK"
+
+    if [ -n "$PROCESS_TO_CHECK" ]; then
+        echo "Process: $PROCESS_TO_CHECK"
+        echo "Status: $PROCESS_STATUS"
+        echo "Health: $PROCESS_HEALTH_STATUS"
+    else
+        echo "No specific process check requested."
+    fi
+
+    echo ""
     echo "OVERALL SYSTEM STATUS: $OVERALL_STATUS"
 
 elif [ "$OUTPUT_FORMAT" = "json" ]; then
@@ -173,6 +219,9 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     DISK_PERCENT="$DISK_PERCENT" \
     OVERALL_STATUS="$OVERALL_STATUS" \
     TOP_PROCESSES="$TOP_PROCESSES" \
+    PROCESS_TO_CHECK="$PROCESS_TO_CHECK" \
+    PROCESS_STATUS="$PROCESS_STATUS" \
+    PROCESS_HEALTH_STATUS="$PROCESS_HEALTH_STATUS" \
 	MEMORY_STATUS="$MEMORY_STATUS" \
 	DISK_STATUS="$DISK_STATUS" \
     python3 - <<'PY'
@@ -213,6 +262,11 @@ report = {
 		for line in os.environ["TOP_PROCESSES"].splitlines()[1:]
 		if(parts := line.split(None, 4)) and len(parts) == 5
 	],
+    "process_check": {
+    "name": os.environ["PROCESS_TO_CHECK"] or None,
+    "status": os.environ["PROCESS_STATUS"],
+    "health": os.environ["PROCESS_HEALTH_STATUS"]
+    },
     "status": os.environ["OVERALL_STATUS"]
 }
 
