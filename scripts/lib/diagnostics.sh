@@ -2,9 +2,9 @@ check_command(){
 	command -v "$1" > /dev/null 2>&1
 }
 
-# Locate and load the NodeSentry diagnostic functions
-TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source "$TEST_DIR/../scripts/lib/diagnostics.sh"
+is_number(){
+    [[ "$1" =~ ^[0-9]+$ ]]
+}
 
 get_cpu_stats(){
     awk '/^cpu / {

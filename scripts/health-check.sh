@@ -10,8 +10,9 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --check-process)
-            if [ "$#" -lt 2 ]; then
-                echo "ERROR: --check-process requires a process name" >&2
+            if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+                echo "ERROR: --check-process requires a valid process name" >&2
+                echo "usage: $0 [--json] [--check-process PROCESS]" >&2
                 exit 2
             fi
             PROCESS_TO_CHECK="$2"
