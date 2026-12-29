@@ -10,8 +10,9 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --check-process)
-            if [ "$#" -lt 2 ]; then
-                echo "ERROR: --check-process requires a process name" >&2
+            if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+                echo "ERROR: --check-process requires a valid process name" >&2
+                echo "usage: $0 [--json] [--check-process PROCESS]" >&2
                 exit 2
             fi
             PROCESS_TO_CHECK="$2"
@@ -28,54 +29,11 @@ done
 
 EXIT_CODE=0
 
-check_command(){
-	command -v "$1" > /dev/null 2>&1
-}
+#load diagnostics functions
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/diagnostics.sh"
 
-is_number(){
-	[[ "$1" =~ ^[0-9]+$ ]]
-}
-
-get_cpu_stats(){
-    awk '/^cpu / {
-        idle = $5 + $6 
-        total = 0
-        for(i=2;i<=NF;i++) total += $i
-        print total,idle
-    }' /proc/stat
-}
-
-get_cpu_usage(){
-    read -r TOTAL1 IDLE1 < <(get_cpu_stats)
-    sleep 1
-    read -r TOTAL2 IDLE2 < <(get_cpu_stats)
-
-    TOTAL_DIFF=$((TOTAL2-TOTAL1))
-    IDLE_DIFF=$((IDLE2-IDLE1))
-    BUSY_DIFF=$((TOTAL_DIFF-IDLE_DIFF))
-    if [ "$TOTAL_DIFF" -gt 0 ]; then
-        CPU_USAGE=$((BUSY_DIFF * 100 / TOTAL_DIFF))
-    else
-        CPU_USAGE=0
-    fi
-    echo "$CPU_USAGE"
-}
-
-check_process(){
-    local PROCESS_NAME="$1"
-    if [ -z "$PROCESS_NAME" ]; then
-        echo "ERROR: process name required" >&2
-        return 2
-    fi
-    
-    if pgrep -x "$PROCESS_NAME" > /dev/null 2>&1; then
-        echo "RUNNING"
-    else
-        echo "NOT RUNNING"
-    fi
-}
-
-REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep")
+REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent" "curl")
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
 	if ! check_command "$cmd"; then
@@ -102,10 +60,25 @@ if [ -n "$PROCESS_TO_CHECK" ]; then
     fi
 fi
 
+#network diagnostics
+DNS_DOMAIN="${DNS_DOMAIN:-example.com}"
+HTTP_URL="${HTTP_URL:-https://www.example.com}"
+CONNECTIVITY_STATUS=$(check_connectivity)
+DNS_STATUS=$(check_dns "$DNS_DOMAIN")
+HTTP_STATUS=$(check_http "$HTTP_URL")
+
+NETWORK_HEALTH_STATUS="HEALTHY"
+
+if [ "$CONNECTIVITY_STATUS" = "NOT CONNECTED" ] || [ "$DNS_STATUS" = "NOT RESOLVED" ] || [ "$HTTP_STATUS" = "UNAVAILABLE" ]; then
+    NETWORK_HEALTH_STATUS="WARNING"
+    EXIT_CODE=1
+fi
+
 OVERALL_STATUS="HEALTHY"
 
 # system info
 HOSTNAME=$(hostname)
+
 KERNEL=$(uname -r)
 UPTIME=$(uptime -p)
 
@@ -145,7 +118,7 @@ fi
 
 if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ] || [ "$PROCESS_HEALTH_STATUS" = "CRITICAL" ]; then
     OVERALL_STATUS="CRITICAL"
-elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ]; then
+elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ] || [ "$NETWORK_HEALTH_STATUS" = "WARNING" ]; then
     OVERALL_STATUS="WARNING"
 else
     OVERALL_STATUS="HEALTHY"
@@ -201,6 +174,15 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     fi
 
     echo ""
+    echo "[7] NETWORK DIAGNOSTICS"
+    echo "Connectivity: $CONNECTIVITY_STATUS"
+    echo "DNS domain: $DNS_DOMAIN"
+    echo "DNS status: $DNS_STATUS"
+    echo "HTTP URL: $HTTP_URL"
+    echo "HTTP status: $HTTP_STATUS"
+    echo "Network health: $NETWORK_HEALTH_STATUS"
+
+    echo ""
     echo "OVERALL SYSTEM STATUS: $OVERALL_STATUS"
 
 elif [ "$OUTPUT_FORMAT" = "json" ]; then
@@ -223,6 +205,12 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     PROCESS_STATUS="$PROCESS_STATUS" \
     PROCESS_HEALTH_STATUS="$PROCESS_HEALTH_STATUS" \
 	MEMORY_STATUS="$MEMORY_STATUS" \
+    CONNECTIVITY_STATUS="$CONNECTIVITY_STATUS" \
+    DNS_DOMAIN="$DNS_DOMAIN" \
+    DNS_STATUS="$DNS_STATUS" \
+    HTTP_URL="$HTTP_URL" \
+    HTTP_STATUS="$HTTP_STATUS" \
+    NETWORK_HEALTH_STATUS="$NETWORK_HEALTH_STATUS" \
 	DISK_STATUS="$DISK_STATUS" \
     python3 - <<'PY'
 import json
@@ -263,9 +251,21 @@ report = {
 		if(parts := line.split(None, 4)) and len(parts) == 5
 	],
     "process_check": {
-    "name": os.environ["PROCESS_TO_CHECK"] or None,
-    "status": os.environ["PROCESS_STATUS"],
-    "health": os.environ["PROCESS_HEALTH_STATUS"]
+        "name": os.environ["PROCESS_TO_CHECK"] or None,
+        "status": os.environ["PROCESS_STATUS"],
+        "health": os.environ["PROCESS_HEALTH_STATUS"]
+    },
+    "network": {
+        "connectivity": os.environ["CONNECTIVITY_STATUS"],
+        "dns": {
+            "domain": os.environ["DNS_DOMAIN"],
+            "status": os.environ["DNS_STATUS"]
+        },
+        "health": os.environ["NETWORK_HEALTH_STATUS"],
+        "http": {
+            "url": os.environ["HTTP_URL"],
+            "status": os.environ["HTTP_STATUS"]
+        },
     },
     "status": os.environ["OVERALL_STATUS"]
 }
