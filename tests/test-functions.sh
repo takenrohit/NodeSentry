@@ -76,6 +76,54 @@ MOCK
 
 chmod +x "$MOCK_BIN/nc"
 
+# Mock systemctl command
+cat > "$MOCK_BIN/systemctl" <<'MOCK'
+#!/bin/bash
+
+SERVICE="$2"
+PROPERTY="$4"
+
+case "$SERVICE" in
+    cron.service)
+        LOAD_STATE="loaded"
+        ACTIVE_STATE="active"
+        ;;
+    nodesentry-inactive.service)
+        LOAD_STATE="loaded"
+        ACTIVE_STATE="inactive"
+        ;;
+    nodesentry-failed.service)
+        LOAD_STATE="loaded"
+        ACTIVE_STATE="failed"
+        ;;
+    nodesentry-missing.service)
+        LOAD_STATE="not-found"
+        ACTIVE_STATE="inactive"
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+
+case "$PROPERTY" in
+    LoadState)
+        echo "$LOAD_STATE"
+        ;;
+    ActiveState)
+        echo "$ACTIVE_STATE"
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+MOCK
+
+chmod +x "$MOCK_BIN/systemctl"
+
+# Simulate an environment without systemctl
+mkdir -p "$MOCK_BIN/no-systemctl"
+ln -s "$(command -v dirname)" "$MOCK_BIN/no-systemctl/dirname"
+
 
 #TEST HELPER: expects function to succeed
 assert_success(){
@@ -247,6 +295,35 @@ run_unavailable_port_report() {
     "$TEST_DIR/../scripts/health-check.sh" --check-port 127.0.0.1 1 "$@"
 }
 
+run_active_service_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-service cron.service "$@"
+}
+
+run_inactive_service_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-service nodesentry-inactive.service "$@"
+}
+
+run_failed_service_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-service nodesentry-failed.service "$@"
+}
+
+run_missing_service_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-service nodesentry-missing.service "$@"
+}
+
+run_missing_systemctl_report() {
+    PATH="$MOCK_BIN/no-systemctl" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-service cron.service
+}
+
 assert_exit_code "healthy diagnostics exit with 0" 0 run_healthy_report
 assert_valid_json "generate valid JSON report" run_healthy_report --json
 assert_exit_code "running process exits with 0" 0 run_healthy_report --check-process bash
@@ -338,6 +415,59 @@ assert_json_value "port failure affects overall health" "WARNING" \
 assert_exit_code "reject out-of-range port" 2 \
     run_healthy_report --check-port 127.0.0.1 70000
     
+echo ""
+echo "===== Service Monitoring Tests ====="
+
+assert_output "detect active service" "ACTIVE" check_service cron.service
+assert_output "detect inactive service" "INACTIVE" check_service nodesentry-inactive.service
+assert_output "detect failed service" "FAILED" check_service nodesentry-failed.service
+assert_output "detect missing service" "NOT FOUND" check_service nodesentry-missing.service
+
+echo ""
+echo "===== Service Integration Tests ====="
+
+# Active service
+assert_exit_code "active service exits with 0" 0 run_active_service_report
+assert_json_value "active service detected" "ACTIVE" \
+    "service_check.status" run_active_service_report --json
+assert_json_value "active service is healthy" "HEALTHY" \
+    "service_check.health" run_active_service_report --json
+assert_json_value "active service keeps overall health" "HEALTHY" \
+    "status" run_active_service_report --json
+
+# Inactive service
+assert_exit_code "inactive service exits with 1" 1 run_inactive_service_report
+assert_json_value "inactive service detected" "INACTIVE" \
+    "service_check.status" run_inactive_service_report --json
+assert_json_value "inactive service produces warning" "WARNING" \
+    "service_check.health" run_inactive_service_report --json
+assert_json_value "inactive service affects overall health" "WARNING" \
+    "status" run_inactive_service_report --json
+
+# Failed service
+assert_exit_code "failed service exits with 1" 1 run_failed_service_report
+assert_json_value "failed service detected" "FAILED" \
+    "service_check.status" run_failed_service_report --json
+assert_json_value "failed service is critical" "CRITICAL" \
+    "service_check.health" run_failed_service_report --json
+assert_json_value "failed service affects overall health" "CRITICAL" \
+    "status" run_failed_service_report --json
+
+# Missing service
+assert_exit_code "missing service exits with 1" 1 run_missing_service_report
+assert_json_value "missing service detected" "NOT FOUND" \
+    "service_check.status" run_missing_service_report --json
+assert_json_value "missing service is critical" "CRITICAL" \
+    "service_check.health" run_missing_service_report --json
+assert_json_value "missing service affects overall health" "CRITICAL" \
+    "status" run_missing_service_report --json
+
+echo ""
+echo "===== Optional Dependency Tests ====="
+
+assert_exit_code "service monitoring requires systemctl" 1 \
+    run_missing_systemctl_report
+	
 echo ""
 echo "===== Test Summary ====="
 echo "Passed: $PASS"
