@@ -2,6 +2,9 @@
 
 OUTPUT_FORMAT="text"
 PROCESS_TO_CHECK=""
+PORT_HOST=""
+PORT_NUMBER=""
+SERVICE_TO_CHECK=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -9,6 +12,7 @@ while [ "$#" -gt 0 ]; do
             OUTPUT_FORMAT="json"
             shift
             ;;
+
         --check-process)
             if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
                 echo "ERROR: --check-process requires a valid process name" >&2
@@ -18,9 +22,37 @@ while [ "$#" -gt 0 ]; do
             PROCESS_TO_CHECK="$2"
             shift 2
             ;;
+
+        --check-service)
+            if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+                echo "ERROR: --check-service requires a service name" >&2
+                echo "usage: $0 [--json] [--check-process PROCESS] [--check-port HOST PORT] [--check-service SERVICE]" >&2
+                exit 2
+            fi
+            SERVICE_TO_CHECK="$2"
+            shift 2
+            ;;
+
+        --check-port)
+            if [ "$#" -lt 3 ] || [ -z "$2" ] || [ -z "$3" ] || [[ "$2" == --* || "$3" == --* ]]; then
+                echo "ERROR: --check-port requires a host and port" >&2
+                echo "usage: $0 [--json] [--check-process PROCESS] [--check-port HOST PORT]" >&2
+                exit 2
+            fi
+
+            if ! [[ "$3" =~ ^[0-9]+$ ]] || (( 10#$3 < 1 || 10#$3 > 65535 )); then
+                echo "ERROR: invalid TCP port (valid range: 1-65535)" >&2
+                exit 2
+            fi
+
+            PORT_HOST="$2"
+            PORT_NUMBER="$3"
+            shift 3
+            ;;
+
         *)
             echo "unknown option: $1" >&2
-            echo "usage: $0 [--json] [--check-process PROCESS]" >&2
+            echo "usage: $0 [--json] [--check-process PROCESS] [--check-port HOST PORT] [--check-service SERVICE]" >&2
             exit 2
             ;;
     esac
@@ -33,7 +65,12 @@ EXIT_CODE=0
 SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/diagnostics.sh"
 
-REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent" "curl")
+REQUIRED_COMMANDS=("awk" "df" "free" "ps" "uptime" "hostname" "uname" "head" "python3" "pgrep" "ping" "getent" "curl" "nc")
+
+if [ -n "$SERVICE_TO_CHECK" ] && ! check_command systemctl; then
+    echo "ERROR: systemctl is required for service monitoring" >&2
+    exit 1
+fi
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
 	if ! check_command "$cmd"; then
@@ -48,6 +85,7 @@ if [ "$EXIT_CODE" -ne 0 ];then
 	exit "$EXIT_CODE"
 fi
 
+# process diagnostics
 PROCESS_STATUS="NOT CHECKED"
 PROCESS_HEALTH_STATUS="HEALTHY"
 
@@ -60,7 +98,29 @@ if [ -n "$PROCESS_TO_CHECK" ]; then
     fi
 fi
 
-#network diagnostics
+# service diagnostics
+SERVICE_STATUS="NOT CHECKED"
+SERVICE_HEALTH_STATUS="HEALTHY"
+
+if [ -n "$SERVICE_TO_CHECK" ]; then
+    SERVICE_STATUS=$(check_service "$SERVICE_TO_CHECK")
+
+    case "$SERVICE_STATUS" in
+        ACTIVE)
+            SERVICE_HEALTH_STATUS="HEALTHY"
+            ;;
+        INACTIVE|UNKNOWN)
+            SERVICE_HEALTH_STATUS="WARNING"
+            EXIT_CODE=1
+            ;;
+        FAILED|"NOT FOUND")
+            SERVICE_HEALTH_STATUS="CRITICAL"
+            EXIT_CODE=1
+            ;;
+    esac
+fi
+
+# network diagnostics
 DNS_DOMAIN="${DNS_DOMAIN:-example.com}"
 HTTP_URL="${HTTP_URL:-https://www.example.com}"
 CONNECTIVITY_STATUS=$(check_connectivity)
@@ -68,11 +128,23 @@ DNS_STATUS=$(check_dns "$DNS_DOMAIN")
 HTTP_STATUS=$(check_http "$HTTP_URL")
 
 NETWORK_HEALTH_STATUS="HEALTHY"
-
 if [ "$CONNECTIVITY_STATUS" = "NOT CONNECTED" ] || [ "$DNS_STATUS" = "NOT RESOLVED" ] || [ "$HTTP_STATUS" = "UNAVAILABLE" ]; then
     NETWORK_HEALTH_STATUS="WARNING"
     EXIT_CODE=1
 fi
+
+# TCP port diagnostics
+PORT_STATUS="NOT CHECKED"
+PORT_HEALTH_STATUS="HEALTHY"
+if [ -n "$PORT_HOST" ]; then
+    PORT_STATUS=$(check_port "$PORT_HOST" "$PORT_NUMBER")
+
+    if [ "$PORT_STATUS" != "OPEN" ]; then
+        PORT_HEALTH_STATUS="WARNING"
+        EXIT_CODE=1
+    fi
+fi
+
 
 OVERALL_STATUS="HEALTHY"
 
@@ -116,9 +188,9 @@ elif [ "$DISK_PERCENT" -ge 85 ]; then
 	DISK_STATUS="WARNING"
 fi
 
-if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ] || [ "$PROCESS_HEALTH_STATUS" = "CRITICAL" ]; then
+if [ "$CPU_STATUS" = "CRITICAL" ] || [ "$MEMORY_STATUS" = "CRITICAL" ] || [ "$DISK_STATUS" = "CRITICAL" ] || [ "$PROCESS_HEALTH_STATUS" = "CRITICAL" ] || [ "$SERVICE_HEALTH_STATUS" = "CRITICAL" ] ; then
     OVERALL_STATUS="CRITICAL"
-elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ] || [ "$NETWORK_HEALTH_STATUS" = "WARNING" ]; then
+elif [ "$CPU_STATUS" = "WARNING" ] || [ "$MEMORY_STATUS" = "WARNING" ] || [ "$DISK_STATUS" = "WARNING" ] || [ "$NETWORK_HEALTH_STATUS" = "WARNING" ] || [ "$PORT_HEALTH_STATUS" = "WARNING" ] || [ "$SERVICE_HEALTH_STATUS" = "WARNING" ] ; then
     OVERALL_STATUS="WARNING"
 else
     OVERALL_STATUS="HEALTHY"
@@ -127,7 +199,7 @@ fi
 # collect top memory consuming processes
 TOP_PROCESSES=$(ps -eo user,pid,pcpu,pmem,args --sort=-%mem | head -n 6)
 
-#NodeSentry - linux Diagnostics
+# NodeSentry - linux Diagnostics
 
 if [ "$OUTPUT_FORMAT" = "text" ]; then
 
@@ -183,6 +255,29 @@ if [ "$OUTPUT_FORMAT" = "text" ]; then
     echo "Network health: $NETWORK_HEALTH_STATUS"
 
     echo ""
+    echo "[8] TCP PORT CHECK"
+
+    if [ -n "$PORT_HOST" ]; then
+        echo "Host: $PORT_HOST"
+        echo "Port: $PORT_NUMBER"
+        echo "Port status: $PORT_STATUS"
+        echo "Port health: $PORT_HEALTH_STATUS"
+    else
+        echo "No specific port check requested."
+    fi
+
+    echo ""
+    echo "[9] SERVICE CHECK"
+
+    if [ -n "$SERVICE_TO_CHECK" ]; then
+        echo "Service: $SERVICE_TO_CHECK"
+        echo "Status: $SERVICE_STATUS"
+        echo "Health: $SERVICE_HEALTH_STATUS"
+    else
+        echo "No specific service check requested."
+    fi
+
+    echo ""
     echo "OVERALL SYSTEM STATUS: $OVERALL_STATUS"
 
 elif [ "$OUTPUT_FORMAT" = "json" ]; then
@@ -204,6 +299,10 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     PROCESS_TO_CHECK="$PROCESS_TO_CHECK" \
     PROCESS_STATUS="$PROCESS_STATUS" \
     PROCESS_HEALTH_STATUS="$PROCESS_HEALTH_STATUS" \
+    PORT_HOST="$PORT_HOST" \
+    PORT_NUMBER="$PORT_NUMBER" \
+    PORT_STATUS="$PORT_STATUS" \
+    PORT_HEALTH_STATUS="$PORT_HEALTH_STATUS" \
 	MEMORY_STATUS="$MEMORY_STATUS" \
     CONNECTIVITY_STATUS="$CONNECTIVITY_STATUS" \
     DNS_DOMAIN="$DNS_DOMAIN" \
@@ -212,6 +311,9 @@ elif [ "$OUTPUT_FORMAT" = "json" ]; then
     HTTP_STATUS="$HTTP_STATUS" \
     NETWORK_HEALTH_STATUS="$NETWORK_HEALTH_STATUS" \
 	DISK_STATUS="$DISK_STATUS" \
+    SERVICE_TO_CHECK="$SERVICE_TO_CHECK" \
+    SERVICE_STATUS="$SERVICE_STATUS" \
+    SERVICE_HEALTH_STATUS="$SERVICE_HEALTH_STATUS" \
     python3 - <<'PY'
 import json
 import os
@@ -254,6 +356,17 @@ report = {
         "name": os.environ["PROCESS_TO_CHECK"] or None,
         "status": os.environ["PROCESS_STATUS"],
         "health": os.environ["PROCESS_HEALTH_STATUS"]
+    },
+    "port_check": {
+        "host": os.environ["PORT_HOST"] or None,
+        "port": int(os.environ["PORT_NUMBER"]) if os.environ["PORT_NUMBER"] else None,
+        "status": os.environ["PORT_STATUS"],
+        "health": os.environ["PORT_HEALTH_STATUS"]
+    },
+    "service_check": {
+        "name": os.environ["SERVICE_TO_CHECK"] or None,
+        "status": os.environ["SERVICE_STATUS"],
+        "health": os.environ["SERVICE_HEALTH_STATUS"]
     },
     "network": {
         "connectivity": os.environ["CONNECTIVITY_STATUS"],

@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+
 check_command(){
 	command -v "$1" > /dev/null 2>&1
 }
@@ -45,6 +47,32 @@ check_process(){
     fi
 }
 
+check_service(){
+    local SERVICE_NAME="$1"
+
+    if [ -z "$SERVICE_NAME" ]; then
+        echo "INVALID"
+        return 2
+    fi
+
+    local LOAD_STATE
+    local ACTIVE_STATE
+    LOAD_STATE=$(systemctl show "$SERVICE_NAME" -p LoadState --value 2>/dev/null)
+    ACTIVE_STATE=$(systemctl show "$SERVICE_NAME" -p ActiveState --value 2>/dev/null)
+
+    if [ "$LOAD_STATE" != "loaded" ]; then
+        echo "NOT FOUND"
+    elif [ "$ACTIVE_STATE" = "active" ]; then
+        echo "ACTIVE"
+    elif [ "$ACTIVE_STATE" = "inactive" ]; then
+        echo "INACTIVE"
+    elif [ "$ACTIVE_STATE" = "failed" ]; then
+        echo "FAILED"
+    else
+        echo "UNKNOWN"
+    fi
+}
+
 check_connectivity(){
     if ping -c 3 -W 2 1.1.1.1 > /dev/null 2>&1; then
         echo "CONNECTED"
@@ -69,5 +97,21 @@ check_http(){
         echo "AVAILABLE"
     else
         echo "UNAVAILABLE"
+    fi
+}
+
+check_port(){
+    local HOST="$1"
+    local PORT="$2"
+
+    if [ -z "$HOST" ] || ! is_number "$PORT" || (( 10#$PORT < 1 || 10#$PORT > 65535)); then
+        echo "INVALID"
+        return 2
+    fi 
+
+    if nc -z -w 3 "$HOST" "$PORT" > /dev/null 2>&1; then
+        echo "OPEN"
+    else
+        echo "NOT OPEN"
     fi
 }

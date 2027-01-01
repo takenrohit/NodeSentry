@@ -60,6 +60,22 @@ MOCK
 
 chmod +x "$MOCK_BIN/ping"
 
+# Mock nc command
+cat > "$MOCK_BIN/nc" <<'MOCK'
+#!/bin/bash
+
+case "$5" in
+    8888|8443)
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+MOCK
+
+chmod +x "$MOCK_BIN/nc"
+
 
 #TEST HELPER: expects function to succeed
 assert_success(){
@@ -91,7 +107,8 @@ assert_output(){
 	local description="$1"
 	local expected="$2"
 	shift 2
-	local actual="$("$@")"
+	local actual
+	actual="$("$@")"
 	if [ "$actual" == "$expected" ]; then
 		echo "PASS: $description"
 		PASS=$((PASS + 1))
@@ -210,12 +227,26 @@ assert_output "detect failed connectivity" "NOT CONNECTED" check_connectivity
 
 echo ""
 echo "===== CLI Integration Tests ====="
+
 touch "$MOCK_BIN/ping-success"
+
 run_healthy_report() {
 	DNS_DOMAIN="valid.test" \
     HTTP_URL="https://available.test" \
     "$TEST_DIR/../scripts/health-check.sh" "$@"
 }
+run_open_port_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-port 127.0.0.1 8888 "$@"
+}
+
+run_unavailable_port_report() {
+    DNS_DOMAIN="valid.test" \
+    HTTP_URL="https://available.test" \
+    "$TEST_DIR/../scripts/health-check.sh" --check-port 127.0.0.1 1 "$@"
+}
+
 assert_exit_code "healthy diagnostics exit with 0" 0 run_healthy_report
 assert_valid_json "generate valid JSON report" run_healthy_report --json
 assert_exit_code "running process exits with 0" 0 run_healthy_report --check-process bash
@@ -282,10 +313,35 @@ assert_exit_code "reject empty process name" 2 \
 assert_exit_code "reject option as process name" 2 \
     run_healthy_report --check-process --json
 
+echo ""
+echo "===== TCP Port Tests ====="
 
+assert_output "detect open port" "OPEN" check_port 127.0.0.1 8888
+assert_output "detect unavailable port" "NOT OPEN" check_port 127.0.0.1 1
+assert_output "detect invalid port" "INVALID" check_port 127.0.0.1 70000
+
+echo ""
+echo "===== TCP Port Integration Tests ====="
+
+assert_exit_code "open port exits with 0" 0 run_open_port_report
+assert_exit_code "unavailable port exits with 1" 1 run_unavailable_port_report
+assert_json_value "open port appears in JSON" "OPEN" \
+    "port_check.status" run_open_port_report --json
+assert_json_value "open port is healthy" "HEALTHY" \
+    "port_check.health" run_open_port_report --json
+assert_json_value "unavailable port is detected" "NOT OPEN" \
+    "port_check.status" run_unavailable_port_report --json
+assert_json_value "unavailable port produces warning" "WARNING" \
+    "port_check.health" run_unavailable_port_report --json
+assert_json_value "port failure affects overall health" "WARNING" \
+    "status" run_unavailable_port_report --json
+assert_exit_code "reject out-of-range port" 2 \
+    run_healthy_report --check-port 127.0.0.1 70000
+    
 echo ""
 echo "===== Test Summary ====="
 echo "Passed: $PASS"
 echo "Failed: $FAIL"
 
 [ "$FAIL" -eq 0 ]
+
